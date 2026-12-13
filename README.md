@@ -2,6 +2,8 @@
 
 A local desktop activity monitor for **Windows, macOS, and Linux**, written in Rust with egui/eframe.
 
+[Project website and screenshots](https://mhosseinab.github.io/waymark/)
+
 ## What it captures
 
 | Feature                               | Windows                                    | Linux                                                                   | macOS                                                   |

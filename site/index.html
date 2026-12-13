@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Waymark is a local desktop activity monitor for Windows, macOS, and Linux. Filter events, follow related TCP observations, and replay saved captures.">
+  <meta name="theme-color" content="#f5f7f1">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Waymark — Desktop activity monitor">
+  <meta property="og:description" content="Follow activity across processes, network endpoints, files, and firewall sources in one Event Log.">
+  <meta property="og:image" content="https://mhosseinab.github.io/waymark/media/event-log.png">
+  <link rel="canonical" href="https://mhosseinab.github.io/waymark/">
+  <link rel="icon" href="media/waymark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <title>Waymark — Desktop activity monitor</title>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark"><img src="media/waymark.svg" width="22" height="17" alt=""></span>
+        Waymark
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#downloads">Downloads</a>
+        <a class="repo-link" href="https://github.com/mhosseinab/waymark">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="shell intro" aria-labelledby="title">
+      <div class="intro-copy">
+        <h1 id="title">Follow the activity<br class="desktop-break"> on your desktop.</h1>
+        <p>Waymark brings together process, network, file, and firewall activity in a searchable event log. Inspect what happened, follow related observations, and save a capture to review later.</p>
+        <a class="button button-dark" href="https://github.com/mhosseinab/waymark/actions/workflows/packages.yml">Browse CI builds</a>
+      </div>
+      <p class="platform-note">A local desktop monitor for Windows, macOS, and Linux.</p>
+    </section>
+
+    <section class="shell screenshots" id="screenshots" aria-label="Waymark screenshots">
+      <figure class="hero-shot">
+        <a class="shot" href="media/event-log.png" aria-label="View the Event Log screenshot at full size">
+          <img src="media/event-log.png" width="1440" height="884" alt="Waymark Event Log with a process list, search and filter controls, and a selected TCP event in the details panel.">
+        </a>
+        <figcaption class="hero-caption">
+          <span><strong>Event Log</strong><span class="caption-note">Figma design preview</span></span>
+          <a href="media/event-log.png">View full size</a>
+        </figcaption>
+      </figure>
+
+      <div class="gallery">
+        <figure>
+          <a class="shot" href="media/event-filters.png" aria-label="View the Event Log filters screenshot at full size">
+            <img src="media/event-filters.png" width="1440" height="884" loading="lazy" decoding="async" alt="The Event type menu is open above the Event Log, with Network, Files, Process, DNS, Firewall, and Registry options.">
+          </a>
+          <figcaption>
+            <h2>Find the events that matter</h2>
+            <p>Search by PID, path, or host. Combine type, process, result, and time range filters, then export the matching rows as JSONL.</p>
+          </figcaption>
+        </figure>
+        <figure>
+          <a class="shot" href="media/related-activity.png" aria-label="View the Related Activity screenshot at full size">
+            <img src="media/related-activity.png" width="1440" height="884" loading="lazy" decoding="async" alt="The Event Log is filtered to Network events. The Related Activity panel shows a timeline of observations matching a PID and TCP endpoint pair.">
+          </a>
+          <figcaption>
+            <h2>Trace a TCP observation</h2>
+            <p>Select an event to see its source and endpoints. Related activity puts nearby observations for the same process and TCP endpoint pair in time order.</p>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="download-band" id="downloads" aria-labelledby="download-title">
+      <div class="shell download-inner">
+        <div>
+          <h2 id="download-title">Get Waymark</h2>
+          <p>Find Windows, macOS, and Linux packages under <strong>Artifacts</strong> in a successful CI run. The project README covers building and running Waymark from source.</p>
+        </div>
+        <div class="download-links">
+          <a class="button button-mint" href="https://github.com/mhosseinab/waymark/actions/workflows/packages.yml">Browse CI builds</a>
+          <a class="source-link" href="https://github.com/mhosseinab/waymark#run-from-source">Run from source</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell footer">
+    <span>Waymark</span>
+    <a href="https://github.com/mhosseinab/waymark">Source on GitHub</a>
+    <a href="https://github.com/mhosseinab/waymark/blob/main/NOTICE.md">Attribution</a>
+  </footer>
+</body>
+</html>
