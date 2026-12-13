@@ -1,0 +1,34 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- A fresh ProductCode per build permits major upgrades. UpgradeCode and
+       component GUID belong only to Waymark, so it installs alongside Trace. -->
+  <Package Name="Waymark" Manufacturer="Waymark" Version="$(var.Version)" ProductCode="*"
+           UpgradeCode="8296704E-0392-4D89-BE15-BBEE6D10A7E1" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Waymark is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPCOMMENTS" Value="Local process, network and firewall activity monitor." />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <!-- Keep the fixed install location. No new license is assigned by this port. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="10" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10" Condition="NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Waymark">
+        <Component Id="WaymarkApp" Guid="99B54A39-EA1E-455B-B40F-59A157628EB6" Bitness="always64">
+          <File Id="WaymarkExe" Name="Waymark.exe" Source="dist\Waymark.exe" KeyPath="yes">
+            <Shortcut Id="WaymarkShortcut" Directory="ProgramMenuFolder" Name="Waymark"
+                      Advertise="yes" WorkingDirectory="INSTALLFOLDER" />
+          </File>
+          <File Id="WaymarkNotice" Name="NOTICE.md" Source="NOTICE.md" />
+          <File Id="WaymarkLicense" Name="LICENSE" Source="LICENSE" />
+          <File Id="WaymarkReadme" Name="README.md" Source="README.md" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="Waymark" Level="1">
+      <ComponentRef Id="WaymarkApp" />
+    </Feature>
+  </Package>
+</Wix>

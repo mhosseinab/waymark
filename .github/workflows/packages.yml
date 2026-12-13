@@ -1,0 +1,173 @@
+name: Waymark packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: waymark-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            binary: waymark
+            package: linux
+          - label: Linux ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            binary: waymark
+            package: linux
+          - label: macOS Apple Silicon
+            os: macos-15
+            target: aarch64-apple-darwin
+            binary: waymark
+            package: macos
+          - label: macOS Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: waymark
+            package: macos
+          - label: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: waymark.exe
+            package: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc --version
+      - name: Install packaging Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Linux display dependencies
+        if: matrix.package == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils pkg-config libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev xvfb xauth
+      - name: Native tests
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build release
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Verify the native process snapshot
+        run: python3 packaging/smoke.py target/${{ matrix.target }}/release/${{ matrix.binary }}
+      - name: Linux desktop launch
+        if: matrix.package == 'linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set +e
+          xvfb-run -a timeout 5s target/${{ matrix.target }}/release/waymark
+          result=$?
+          set -e
+          test "$result" -eq 124
+      - name: Package Linux archive and Debian installer
+        if: matrix.package == 'linux'
+        run: python3 packaging/package.py --target ${{ matrix.target }} --deb
+      - name: Package macOS app and disk image
+        if: matrix.package == 'macos'
+        run: python3 packaging/package.py --target ${{ matrix.target }} --dmg
+      - name: Package Windows portable executable and MSI
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: ./packaging/build.ps1 -SkipBuild -BinaryPath target/${{ matrix.target }}/release/waymark.exe
+      - name: Verify Windows MSI and application manifest
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: ./packaging/verify.ps1
+      - name: Test Windows installation and removal
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: ./packaging/test-install.ps1
+      - name: Package Windows zip
+        if: matrix.package == 'windows'
+        run: python3 packaging/package.py --target ${{ matrix.target }}
+      - name: Verify the package set and checksums
+        run: python3 packaging/verify-artifacts.py --target ${{ matrix.target }}
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Waymark-${{ matrix.target }}
+          path: |
+            dist/Waymark-*.tar.gz
+            dist/Waymark-*.deb
+            dist/Waymark-*.zip
+            dist/Waymark-*.dmg
+            dist/Waymark.exe
+            dist/Waymark.msi
+            dist/LICENSE
+            dist/README.md
+            dist/NOTICE.md
+            dist/SHA256SUMS*.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  install-deb:
+    name: Install Linux package (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            image: ubuntu:22.04
+            target: x86_64-unknown-linux-gnu
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+            image: ubuntu:24.04
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - name: Download the built package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Waymark-${{ matrix.target }}
+          path: packages
+      - name: Install the Debian package
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ./packages/*.deb
+      - name: Check the installed executable and launcher
+        run: |
+          version="$(dpkg-query -W -f='${Version}' waymark)"
+          test "$(waymark --version)" = "Waymark $version (Linux)"
+          test -s /usr/share/icons/hicolor/scalable/apps/io.waymark.monitor.svg
+          grep -Fxq 'Icon=io.waymark.monitor' /usr/share/applications/io.waymark.monitor.desktop

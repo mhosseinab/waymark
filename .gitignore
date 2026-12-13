@@ -1,0 +1,16 @@
+/target/
+/*.log
+__pycache__/
+*.pyc
+/.wix/
+
+# Local packaging output and package copies from GitHub Actions
+/dist/
+/Waymark.exe
+/Waymark.msi
+/Waymark.app/
+/Waymark-*.deb
+/Waymark-*.dmg
+/Waymark-*.tar.gz
+/Waymark-*.zip
+/SHA256SUMS*.txt

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Waymark
+Comment=Local process, network and firewall activity monitor
+Exec=waymark
+Icon=io.waymark.monitor
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=io.waymark.monitor
