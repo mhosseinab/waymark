@@ -38,7 +38,7 @@ On Ubuntu/Debian, install the graphical build/runtime dependencies if they are m
 
 ```sh
 sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
-  libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev \
+  libxrandr-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
   libgl1-mesa-dev libegl1-mesa-dev xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 

@@ -28,17 +28,20 @@ try {
     Copy-Item $BinaryPath dist/Waymark.exe -Force
     Copy-Item README.md,LICENSE,NOTICE.md dist -Force
 
-    if (!(Test-Path target/wix/wix.exe)) {
-        dotnet tool install wix --version 5.0.2 --tool-path target/wix
+    # Cargo's CI cache trims target/, including files required by .NET tools.
+    $wixDirectory = Join-Path $PWD '.wix/tools'
+    $wix = Join-Path $wixDirectory 'wix.exe'
+    if (!(Test-Path $wix -PathType Leaf)) {
+        dotnet tool install wix --version 5.0.2 --tool-path $wixDirectory
     }
-    $wixVersion = & ./target/wix/wix.exe --version
+    $wixVersion = & $wix --version
     if ($wixVersion -notmatch '^5\.0\.2(?:[+ -]|$)') {
-        throw "Expected WiX 5.0.2 in target/wix, found $wixVersion."
+        throw "Expected WiX 5.0.2 at $wix, found $wixVersion."
     }
     if (!(Test-Path .wix/extensions/WixToolset.UI.wixext/5.0.2)) {
-        & ./target/wix/wix.exe extension add WixToolset.UI.wixext/5.0.2
+        & $wix extension add WixToolset.UI.wixext/5.0.2
     }
-    & ./target/wix/wix.exe build packaging/Waymark.wxs -ext WixToolset.UI.wixext/5.0.2 -arch x64 -d "Version=$version" -pdbtype none -o dist/Waymark.msi
+    & $wix build packaging/Waymark.wxs -ext WixToolset.UI.wixext/5.0.2 -arch x64 -d "Version=$version" -pdbtype none -o dist/Waymark.msi
 
     $hashes = foreach ($file in 'Waymark.exe','Waymark.msi','README.md','LICENSE','NOTICE.md') {
         $sha = (Get-FileHash "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()

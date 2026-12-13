@@ -76,7 +76,7 @@ jobs:
         if: matrix.package == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils pkg-config libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev xvfb xauth
+          sudo apt-get install -y binutils pkg-config libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev xvfb xauth
       - name: Native tests
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build release
