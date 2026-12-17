@@ -1,4 +1,4 @@
-# Waymark 0.1.0
+# Waymark 0.2.0
 
 Rust desktop activity monitor for Windows, macOS and Linux, adapted from Trace.
 See README.md for source capabilities and build instructions. See NOTICE.md for
@@ -11,12 +11,17 @@ not assign a new license to the original code.
 - **Waymark.msi** installs in `C:\Program Files\Waymark` and adds an all-users Start menu shortcut. The installer requests administrator access for installation. It has its own upgrade identity and can coexist with Trace.
 - **SHA256SUMS.txt** contains checksums for the executable, installer and included documents.
 
-The application starts with the current user's permissions. For Windows ETW
-sources that need elevation, launch it with **Run as administrator**. Firewall
+The application starts with the current user's permissions. Use **Open as
+administrator** in **Find owner** to request a separate elevated window for
+sources that need it. Firewall
 availability depends on event-channel permissions. The application does not
 change firewall rules or audit settings.
 
 ## Shared tools
+
+**Find owner** looks up TCP listeners, UDP sockets, or processes using a file.
+Use **View activity** to filter the Event Log to a process. Administrator
+visibility still follows OS and session restrictions.
 
 Inspect processes and observed TCP connections, filter or pause the event view,
 export and replay JSONL events, import HAR files, and follow application-supplied
