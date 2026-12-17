@@ -238,7 +238,7 @@ enum View {
 }
 
 impl Desk {
-    pub fn new(cc: &eframe::CreationContext) -> Self {
+    pub fn new(cc: &eframe::CreationContext, find_owner: bool) -> Self {
         install_fonts(&cc.egui_ctx);
         let mut v = Visuals::dark();
         v.panel_fill = BG;
@@ -299,7 +299,11 @@ impl Desk {
         Self {
             inspector: Default::default(),
             ownership: Default::default(),
-            view: View::Activity,
+            view: if find_owner {
+                View::FindOwner
+            } else {
+                View::Activity
+            },
             last_flow: std::time::Instant::now(),
             rx,
             fast,
@@ -523,12 +527,15 @@ impl Desk {
                     };
                     if ui
                         .add(owner_tab.selected(self.view == View::FindOwner))
-                        .on_hover_text("Look up a listening TCP port or a file in use")
+                        .on_hover_text("Look up a TCP listener, UDP socket, or file in use")
                         .clicked()
                     {
                         self.view = View::FindOwner;
                     }
                     ui.add_space(6.);
+                    if native::elevated() {
+                        badge(ui, "Administrator", RAISED, WARN);
+                    }
                     match (&self.frozen, self.replay) {
                         (_, true) => badge(ui, "Replay", RAISED, WARN),
                         (Some(_), false) => badge(ui, "Paused view", RAISED, WARN),

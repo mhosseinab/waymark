@@ -1,7 +1,7 @@
 use super::{Process, ProcessSample, Socket, SocketSample};
 #[cfg(target_os = "macos")]
 use crate::ownership::Report;
-use crate::ownership::{Owner, matches_port};
+use crate::ownership::{Owner, Transport, matches_port};
 use std::{
     collections::{HashMap, HashSet},
     net::{Ipv4Addr, Ipv6Addr},
@@ -231,13 +231,14 @@ fn normalize_endpoint(text: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
-    lookup(
-        Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-a", "-sTCP:LISTEN", "-F0pcfn"])
-            .arg(format!("-iTCP:{port}")),
-        Some(port),
-    )
+pub(crate) fn port_owners(transport: Transport, port: u16) -> Result<Report, String> {
+    let mut command = Command::new("/usr/sbin/lsof");
+    command.args(["-nP", "-F0pcfn"]);
+    if transport == Transport::Tcp {
+        command.args(["-a", "-sTCP:LISTEN"]);
+    }
+    command.arg(format!("-i{}:{port}", transport.label()));
+    lookup(&mut command, Some((transport, port)))
 }
 
 #[cfg(target_os = "macos")]
@@ -254,7 +255,7 @@ pub(crate) fn file_owners(path: &Path, _file: &std::fs::Metadata) -> Result<Repo
 }
 
 #[cfg(target_os = "macos")]
-fn lookup(command: &mut Command, port: Option<u16>) -> Result<Report, String> {
+fn lookup(command: &mut Command, port: Option<(Transport, u16)>) -> Result<Report, String> {
     let output = crate::command::output(
         command.env("LC_ALL", "C"),
         Duration::from_secs(5),
@@ -281,10 +282,11 @@ fn lookup(command: &mut Command, port: Option<u16>) -> Result<Report, String> {
     })
 }
 
-fn parse_owners(data: &[u8], port: Option<u16>) -> Result<Vec<Owner>, String> {
+fn parse_owners(data: &[u8], port: Option<(Transport, u16)>) -> Result<Vec<Owner>, String> {
     let mut owners = Vec::new();
     let mut pid = None;
     let mut name = String::new();
+    let mut filtered_udp = false;
     for field in data.split(|byte| *byte == 0) {
         let field = field.strip_prefix(b"\n").unwrap_or(field);
         let Some((&tag, value)) = field.split_first() else {
@@ -302,19 +304,32 @@ fn parse_owners(data: &[u8], port: Option<u16>) -> Result<Vec<Owner>, String> {
                 name: name.clone(),
                 endpoint: String::new(),
             }),
-            b'n' if port
-                .is_some_and(|port| !value.contains("->") && matches_port(&value, port)) =>
-            {
+            b'n' if let Some((transport, port)) = port => {
+                let (local, remote) = value.split_once("->").unwrap_or((&value, ""));
+                let pid = pid.ok_or("Missing lsof process owner")?;
+                if transport == Transport::Udp
+                    && !remote.is_empty()
+                    && matches_port(remote, port)
+                    && !matches_port(local, port)
+                {
+                    // lsof may select this socket by its peer's port.
+                    filtered_udp = true;
+                    continue;
+                }
+                if !matches_port(local, port) || (transport == Transport::Tcp && !remote.is_empty())
+                {
+                    continue;
+                }
                 owners.push(Owner {
-                    pid: pid.ok_or("Missing lsof process owner")?,
+                    pid,
                     name: name.clone(),
-                    endpoint: normalize_endpoint(&value).unwrap_or_else(|| value.into_owned()),
+                    endpoint: normalize_endpoint(local).unwrap_or_else(|| local.to_owned()),
                 });
             }
             _ => {}
         }
     }
-    if !data.is_empty() && owners.is_empty() {
+    if !data.is_empty() && owners.is_empty() && !filtered_udp {
         return Err("lsof returned records without readable ownership details.".into());
     }
     Ok(owners)
@@ -327,13 +342,29 @@ mod tests {
     #[test]
     fn ownership_distinguishes_listen_addresses_and_file_records() {
         let tcp = b"p42\0cMy App\0\nf3\0n*:8080\0\nf4\0n[::1]:8080\0\n";
-        let owners = parse_owners(tcp, Some(8080)).unwrap();
+        let owners = parse_owners(tcp, Some((Transport::Tcp, 8080))).unwrap();
         assert_eq!(owners[0].name, "My App");
         assert_eq!(owners[0].endpoint, "*:8080");
         assert_eq!(owners[1].endpoint, "[::1]:8080");
         let file = b"p23\0cWriter\0\nf9\0n/tmp/my file\n.txt\0\n";
         assert_eq!(parse_owners(file, None).unwrap()[0].pid, 23);
         assert!(parse_owners(b"broken", None).is_err());
+    }
+
+    #[test]
+    fn udp_ownership_matches_the_local_port_on_bound_and_connected_sockets() {
+        let data = b"p42\0cReceiver\0\nf3\0n*:5353\0\nf4\0n[::1]:5353->[::1]:9000\0\np23\0cSender\0\nf8\0n127.0.0.1:9000->127.0.0.1:5353\0\n";
+        let owners = parse_owners(data, Some((Transport::Udp, 5353))).unwrap();
+        assert_eq!(owners.len(), 2);
+        assert_eq!(owners[0].endpoint, "*:5353");
+        assert_eq!(owners[1].endpoint, "[::1]:5353");
+        assert!(owners.iter().all(|owner| owner.pid == 42));
+        let peer_only = b"p23\0cSender\0\nf8\0n127.0.0.1:9000->127.0.0.1:5353\0\n";
+        assert!(
+            parse_owners(peer_only, Some((Transport::Udp, 5353)))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::ownership::{Owner, Report, matches_port};
+use crate::ownership::{Owner, Report, Transport, matches_port};
 use crate::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -51,6 +51,77 @@ fn processes() -> Result<Processes, u32> {
 type Socket = (u32, String, String);
 fn sockets() -> Result<HashSet<Socket>, u32> {
     tcp_table(TCP_TABLE_OWNER_PID_CONNECTIONS, MIB_TCP_STATE_ESTAB)
+}
+
+fn read_udp_owner_table(family: u16) -> Result<Vec<u32>, u32> {
+    let mut size = 16384;
+    for _ in 0..4 {
+        if size > 16 * 1024 * 1024 {
+            break;
+        }
+        let mut buf = vec![0u32; (size as usize).div_ceil(4)];
+        let code = unsafe {
+            GetExtendedUdpTable(
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                family as u32,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
+        match code {
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            ERROR_SUCCESS if !buf.is_empty() => return Ok(buf),
+            ERROR_SUCCESS => return Err(ERROR_INVALID_DATA),
+            code => return Err(code),
+        }
+    }
+    Err(ERROR_INSUFFICIENT_BUFFER)
+}
+
+fn udp_endpoints(port: u16) -> Result<Vec<(u32, String)>, u32> {
+    let mut owners = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        let table = read_udp_owner_table(family)?;
+        let count = table[0] as usize;
+        let rows = &table[1..];
+        let row_size = if family == AF_INET {
+            size_of::<MIB_UDPROW_OWNER_PID>()
+        } else {
+            size_of::<MIB_UDP6ROW_OWNER_PID>()
+        };
+        if count > size_of_val(rows) / row_size {
+            return Err(ERROR_INVALID_DATA);
+        }
+        for index in 0..count {
+            // Both owner row types have DWORD alignment and contain only integer fields.
+            let (pid, address) = unsafe {
+                if family == AF_INET {
+                    let row = &*rows.as_ptr().cast::<MIB_UDPROW_OWNER_PID>().add(index);
+                    if u16::from_be(row.dwLocalPort as u16) != port {
+                        continue;
+                    }
+                    let address = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
+                    (row.dwOwningPid, format!("{address}:{port}"))
+                } else {
+                    let row = &*rows.as_ptr().cast::<MIB_UDP6ROW_OWNER_PID>().add(index);
+                    if u16::from_be(row.dwLocalPort as u16) != port {
+                        continue;
+                    }
+                    let address = std::net::SocketAddrV6::new(
+                        Ipv6Addr::from(row.ucLocalAddr),
+                        port,
+                        0,
+                        u32::from_be(row.dwLocalScopeId),
+                    );
+                    (row.dwOwningPid, address.to_string())
+                }
+            };
+            owners.push((pid, address));
+        }
+    }
+    Ok(owners)
 }
 
 fn tcp_table(class: TCP_TABLE_CLASS, wanted_state: MIB_TCP_STATE) -> Result<HashSet<Socket>, u32> {
@@ -123,14 +194,28 @@ fn tcp_table(class: TCP_TABLE_CLASS, wanted_state: MIB_TCP_STATE) -> Result<Hash
     Ok(rows)
 }
 
-pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
-    let listeners = tcp_table(TCP_TABLE_OWNER_PID_LISTENER, MIB_TCP_STATE_LISTEN)
-        .map_err(|code| format!("Cannot read Windows TCP listeners: {code}"))?;
+pub(crate) fn port_owners(transport: Transport, port: u16) -> Result<Report, String> {
+    let endpoints = match transport {
+        Transport::Tcp => {
+            tcp_table(TCP_TABLE_OWNER_PID_LISTENER, MIB_TCP_STATE_LISTEN).map(|rows| {
+                rows.into_iter()
+                    .filter(|(_, local, _)| matches_port(local, port))
+                    .map(|(pid, local, _)| (pid, local))
+                    .collect()
+            })
+        }
+        Transport::Udp => udp_endpoints(port),
+    }
+    .map_err(|code| {
+        format!(
+            "Cannot read Windows {} endpoints: {code}",
+            transport.label()
+        )
+    })?;
     let names = processes().map_err(|code| format!("Cannot read Windows process names: {code}"))?;
-    let owners = listeners
+    let owners = endpoints
         .into_iter()
-        .filter(|(_, local, _)| matches_port(local, port))
-        .map(|(pid, endpoint, _)| Owner {
+        .map(|(pid, endpoint)| Owner {
             pid,
             name: names
                 .get(&pid)
@@ -140,7 +225,7 @@ pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
         .collect();
     Ok(Report {
         owners,
-        scope: "Windows TCP table · IPv4 and IPv6 listeners".into(),
+        scope: format!("Windows {} table · IPv4 and IPv6", transport.label()),
     })
 }
 
@@ -272,6 +357,10 @@ pub fn watch(tx: Sender<Msg>) {
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
+
+#[path = "administrator.rs"]
+pub(crate) mod administrator;
+
 pub struct Tray(NOTIFYICONDATAW);
 fn fill(dst: &mut [u16], s: &str) {
     dst.fill(0);
@@ -429,12 +518,25 @@ fn loopback_owner() {
         client.local_addr().unwrap().to_string(),
         addr.to_string()
     )));
-    let report = port_owners(addr.port()).unwrap();
+    let report = port_owners(Transport::Tcp, addr.port()).unwrap();
     assert!(
         report
             .owners
             .iter()
             .any(|owner| { owner.pid == std::process::id() && owner.endpoint == addr.to_string() })
+    );
+}
+
+#[test]
+fn live_udp_owner() {
+    use std::net::UdpSocket;
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let address = socket.local_addr().unwrap();
+    let report = port_owners(Transport::Udp, address.port()).unwrap();
+    assert!(
+        report.owners.iter().any(|owner| {
+            owner.pid == std::process::id() && owner.endpoint == address.to_string()
+        })
     );
 }
 pub fn choose_log(hwnd: isize, dir: &std::path::Path) -> Option<std::path::PathBuf> {

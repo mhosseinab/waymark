@@ -1,5 +1,5 @@
 use super::{Process, ProcessSample, Socket, SocketSample};
-use crate::ownership::{Owner, Report, matches_port};
+use crate::ownership::{Owner, Report, Transport, matches_port};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -93,7 +93,7 @@ fn parse_stat(input: &str) -> Option<(u32, Process)> {
 }
 
 #[derive(Debug)]
-struct TcpRow {
+struct SocketRow {
     inode: u64,
     local: String,
     remote: String,
@@ -121,27 +121,31 @@ fn endpoint(input: &str, ipv6: bool) -> Option<String> {
     }
 }
 
-fn parse_tcp(input: &str, ipv6: bool, state: &str) -> Result<Vec<TcpRow>, String> {
+fn parse_socket_table(
+    input: &str,
+    ipv6: bool,
+    state: Option<&str>,
+) -> Result<Vec<SocketRow>, String> {
     let mut lines = input.lines();
     if !lines
         .next()
         .is_some_and(|header| header.contains("local_address"))
     {
-        return Err("Unrecognized /proc TCP table header".into());
+        return Err("Unrecognized /proc socket table header".into());
     }
     let mut rows = Vec::new();
     for line in lines.filter(|line| !line.trim().is_empty()) {
         let columns: Vec<_> = line.split_whitespace().collect();
         if columns.len() < 10 {
-            return Err("Incomplete /proc TCP table row".into());
+            return Err("Incomplete /proc socket table row".into());
         }
-        if columns[3] != state {
+        if state.is_some_and(|state| columns[3] != state) {
             continue;
         }
-        let row = TcpRow {
-            inode: columns[9].parse().map_err(|_| "Invalid TCP socket inode")?,
-            local: endpoint(columns[1], ipv6).ok_or("Invalid local TCP endpoint")?,
-            remote: endpoint(columns[2], ipv6).ok_or("Invalid remote TCP endpoint")?,
+        let row = SocketRow {
+            inode: columns[9].parse().map_err(|_| "Invalid socket inode")?,
+            local: endpoint(columns[1], ipv6).ok_or("Invalid local endpoint")?,
+            remote: endpoint(columns[2], ipv6).ok_or("Invalid remote endpoint")?,
         };
         rows.push(row);
     }
@@ -157,21 +161,26 @@ fn socket_inode(path: &Path) -> Option<u64> {
 }
 
 pub(super) fn sockets(processes: &HashMap<u32, Process>) -> Result<SocketSample, String> {
-    tcp_sample(processes, "01", None) // TCP_ESTABLISHED
+    socket_sample(processes, Transport::Tcp, Some("01"), None) // TCP_ESTABLISHED
 }
 
-fn tcp_sample(
+fn socket_sample(
     processes: &HashMap<u32, Process>,
-    state: &str,
+    transport: Transport,
+    state: Option<&str>,
     port: Option<u16>,
 ) -> Result<SocketSample, String> {
-    let tcp = read_bounded(Path::new("/proc/net/tcp"), MAX_TABLE_BYTES)
-        .map_err(|error| error.to_string())?;
-    let mut rows = parse_tcp(&tcp, false, state)?;
-    match read_bounded(Path::new("/proc/net/tcp6"), MAX_TABLE_BYTES) {
-        Ok(tcp6) => rows.extend(parse_tcp(&tcp6, true, state)?),
+    let (ipv4, ipv6) = match transport {
+        Transport::Tcp => ("/proc/net/tcp", "/proc/net/tcp6"),
+        Transport::Udp => ("/proc/net/udp", "/proc/net/udp6"),
+    };
+    let table = read_bounded(Path::new(ipv4), MAX_TABLE_BYTES)
+        .map_err(|error| format!("{ipv4}: {error}"))?;
+    let mut rows = parse_socket_table(&table, false, state)?;
+    match read_bounded(Path::new(ipv6), MAX_TABLE_BYTES) {
+        Ok(table) => rows.extend(parse_socket_table(&table, true, state)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("IPv6 table: {error}")),
+        Err(error) => return Err(format!("{ipv6}: {error}")),
     }
     if let Some(port) = port {
         rows.retain(|row| matches_port(&row.local, port));
@@ -238,7 +247,10 @@ fn tcp_sample(
         }
     }
     let note = if unknown > 0 || restricted > 0 {
-        format!("{unknown} unknown TCP owners; {restricted} restricted processes")
+        format!(
+            "{unknown} unknown {} owners; {restricted} restricted processes",
+            transport.label()
+        )
     } else {
         "current network namespace".into()
     };
@@ -252,9 +264,10 @@ fn same_generation(root: &Path, process: &Process) -> bool {
         .is_some_and(|(_, current)| current.generation == process.generation)
 }
 
-pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
+pub(crate) fn port_owners(transport: Transport, port: u16) -> Result<Report, String> {
     let sample = processes()?;
-    let listeners = tcp_sample(&sample.processes, "0A", Some(port))?; // TCP_LISTEN
+    let state = (transport == Transport::Tcp).then_some("0A"); // TCP_LISTEN
+    let listeners = socket_sample(&sample.processes, transport, state, Some(port))?;
     let owners = listeners
         .sockets
         .into_iter()
@@ -350,13 +363,16 @@ mod tests {
     #[test]
     fn tables_only_include_established_connections_and_keep_inode() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n0: 0100007F:C001 0100007F:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 91234 1\n1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 91235 1\n";
-        let rows = parse_tcp(table, false, "01").unwrap();
+        let rows = parse_socket_table(table, false, Some("01")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].inode, 91234);
-        assert_eq!(parse_tcp(table, false, "0A").unwrap()[0].inode, 91235);
+        assert_eq!(
+            parse_socket_table(table, false, Some("0A")).unwrap()[0].inode,
+            91235
+        );
         assert_eq!(socket_inode(Path::new("socket:[91234]")), Some(91234));
         assert_eq!(socket_inode(Path::new("anon_inode:[eventpoll]")), None);
-        assert!(parse_tcp("permission denied", false, "01").is_err());
+        assert!(parse_socket_table("permission denied", false, Some("01")).is_err());
     }
 
     #[test]

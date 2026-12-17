@@ -1,8 +1,23 @@
 use std::path::PathBuf;
 
 pub(crate) enum Query {
-    TcpPort(u16),
+    Port(Transport, u16),
     File(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Transport {
+    Tcp,
+    Udp,
+}
+
+impl Transport {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Tcp => "TCP",
+            Self::Udp => "UDP",
+        }
+    }
 }
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -19,7 +34,7 @@ pub(crate) struct Report {
 
 pub(crate) fn find(query: Query) -> Result<Report, String> {
     let mut report = match query {
-        Query::TcpPort(port) => crate::native::port_owners(port)?,
+        Query::Port(transport, port) => crate::native::port_owners(transport, port)?,
         Query::File(path) => {
             let path = std::path::absolute(path).map_err(|error| error.to_string())?;
             let metadata = path

@@ -4,6 +4,9 @@
 //! from a snapshot does not prove that the local application closed a socket.
 use crate::*;
 
+#[path = "administrator.rs"]
+pub(crate) mod administrator;
+pub(crate) use administrator::elevated;
 #[path = "desktop.rs"]
 mod desktop;
 pub use desktop::*;
@@ -260,6 +263,7 @@ fn process_changes(old: &HashMap<u32, Process>, current: &HashMap<u32, Process>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ownership::Transport;
 
     #[test]
     fn pid_reuse_emits_both_generations_even_with_the_same_name() {
@@ -310,13 +314,13 @@ mod tests {
                 && socket.local == client.local_addr().unwrap().to_string()
                 && socket.remote == address.to_string()
         }));
-        let report = port_owners(address.port()).unwrap();
+        let report = port_owners(Transport::Tcp, address.port()).unwrap();
         assert!(report.owners.iter().any(|owner| {
             owner.pid == std::process::id() && owner.endpoint == address.to_string()
         }));
         let client_address = client.local_addr().unwrap();
         assert!(
-            port_owners(client_address.port())
+            port_owners(Transport::Tcp, client_address.port())
                 .unwrap()
                 .owners
                 .iter()
@@ -324,5 +328,27 @@ mod tests {
                     owner.pid != std::process::id() || owner.endpoint != client_address.to_string()
                 })
         );
+    }
+
+    #[test]
+    fn live_udp_lookup_matches_the_local_port_on_bound_and_connected_sockets() {
+        use std::net::UdpSocket;
+        let receiver = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let sender = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let local = receiver.local_addr().unwrap();
+        let peer = sender.local_addr().unwrap();
+        sender.connect(local).unwrap();
+        sender.send(b"waymark owner test").unwrap();
+        for endpoint in [local, peer] {
+            let report = port_owners(Transport::Udp, endpoint.port()).unwrap();
+            assert!(report.owners.iter().any(|owner| {
+                owner.pid == std::process::id() && owner.endpoint == endpoint.to_string()
+            }));
+            assert!(
+                report.owners.iter().all(|owner| {
+                    crate::ownership::matches_port(&owner.endpoint, endpoint.port())
+                })
+            );
+        }
     }
 }

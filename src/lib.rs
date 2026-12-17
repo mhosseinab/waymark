@@ -81,6 +81,15 @@ enum Msg {
     Snapshot(Processes),
 }
 pub fn run() -> eframe::Result {
+    run_window(false)
+}
+
+fn run_window(find_owner: bool) -> eframe::Result {
+    let title = if native::elevated() {
+        "Waymark • Administrator"
+    } else {
+        "Waymark • Activity monitor"
+    };
     let mut viewport = ViewportBuilder::default()
         .with_app_id("io.waymark.monitor")
         .with_inner_size([1440., 884.])
@@ -93,9 +102,9 @@ pub fn run() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Waymark • Activity monitor",
+        title,
         options,
-        Box::new(|cc| Ok(Box::new(ui::Desk::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(ui::Desk::new(cc, find_owner)))),
     )
 }
 
@@ -114,6 +123,11 @@ pub fn main_entry(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
     let args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
         [] => run().map_err(|error| error.to_string()),
+        [arg] if arg == "--find-owner" => run_window(true).map_err(|error| error.to_string()),
+        #[cfg(unix)]
+        [arg, rest @ ..] if arg == native::administrator::LAUNCH_ARG => {
+            native::administrator::launch(rest)
+        }
         [arg] if arg == "--version" || arg == "-V" => {
             println!(
                 "Waymark {} ({})",
@@ -124,7 +138,7 @@ pub fn main_entry(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!(
-                "Waymark — local activity monitor\n\nUsage: waymark [--help | --version | --snapshot]\n\nWith no arguments, opens the desktop monitor.\n--snapshot prints a JSON process/TCP snapshot without opening a window.\nSampling can miss short-lived activity. Visibility follows OS permissions."
+                "Waymark — local activity monitor\n\nUsage: waymark [--help | --version | --snapshot | --find-owner]\n\nWith no arguments, opens the desktop monitor.\n--find-owner opens the port and file lookup.\n--snapshot prints a JSON process/TCP snapshot without opening a window.\nSampling can miss short-lived activity. Visibility follows OS permissions."
             );
             Ok(())
         }

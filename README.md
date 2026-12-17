@@ -67,9 +67,11 @@ Process IDs can be reused. Linux checks start ticks around descriptor scans; mac
 
 ## Use the monitor
 
-Open **Find owner** next to **Activity** to inspect current ownership. Choose **TCP listener** and enter a local port to see listening addresses, process names, and PIDs. Choose **File in use** and enter a file path or use **Browse…** to see which processes the operating system reports for that file. Choose **View activity** to filter the live Event Log to a process, or run **Find** again to refresh the lookup.
+Open **Find owner** next to **Activity** to inspect current ownership. Choose **TCP listener** or **UDP socket** and enter a local port to see local addresses, process names, and PIDs. UDP results include sockets with or without a configured peer. Choose **File in use** and enter a file path or use **Browse…** to see which processes the operating system reports for that file. Choose **View activity** to filter the live Event Log to a process, or run **Find** again to refresh the lookup.
 
-Linux checks TCP sockets in the current network namespace and matches open file descriptors by device and inode. macOS uses the processes visible to `lsof`. Windows uses the TCP owner table and Restart Manager. A file lookup can miss uses outside the platform source or Waymark’s permissions.
+Linux checks TCP and UDP sockets in the current network namespace and matches open file descriptors by device and inode. macOS uses the processes visible to `lsof`. Windows uses the TCP and UDP owner tables and Restart Manager. A file lookup can miss uses outside the platform source or Waymark’s permissions.
+
+If a lookup shows an unavailable owner, select **Open as administrator** in **Find owner** to ask the OS to open a separate administrator window. The original capture stays open. Windows uses UAC, Linux requires PolicyKit’s `pkexec` and a desktop authorization agent, and macOS requires opening `/Applications/Waymark.app`. Administrator access does not bypass network namespaces, macOS System Integrity Protection, or Windows protected processes. On Linux, if the desktop file picker is unavailable in the administrator window, enter the path directly.
 
 Use **Event Log** search to find a PID, process, operation, path, endpoint, or matching detail. Combine **Type**, **Process**, **Result**, and **Time range**, remove individual chips, or use **Clear all**. Select a row to inspect its recorded details. **Export view** saves the filtered rows in their displayed order.
 
