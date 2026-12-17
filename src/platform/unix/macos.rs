@@ -1,4 +1,7 @@
 use super::{Process, ProcessSample, Socket, SocketSample};
+#[cfg(target_os = "macos")]
+use crate::ownership::Report;
+use crate::ownership::{Owner, matches_port};
 use std::{
     collections::{HashMap, HashSet},
     net::{Ipv4Addr, Ipv6Addr},
@@ -227,9 +230,111 @@ fn normalize_endpoint(text: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
+    lookup(
+        Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-a", "-sTCP:LISTEN", "-F0pcfn"])
+            .arg(format!("-iTCP:{port}")),
+        Some(port),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn file_owners(path: &Path, _file: &std::fs::Metadata) -> Result<Report, String> {
+    let path = path
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve file: {error}"))?;
+    lookup(
+        Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-F0pcfn", "--"])
+            .arg(path),
+        None,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn lookup(command: &mut Command, port: Option<u16>) -> Result<Report, String> {
+    let output = crate::command::output(
+        command.env("LC_ALL", "C"),
+        Duration::from_secs(5),
+        8 * 1024 * 1024,
+    )
+    .map_err(|error| format!("lsof: {error}"))?;
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    let empty =
+        output.status.code() == Some(1) && output.stdout.is_empty() && diagnostic.is_empty();
+    if !output.status.success() && !empty {
+        return Err(format!(
+            "lsof failed ({}): {}",
+            output.status,
+            diagnostic.trim()
+        ));
+    }
+    let mut scope = "macOS lsof · processes visible to Waymark".to_owned();
+    if !diagnostic.is_empty() {
+        scope.push_str(" · lsof reported warnings");
+    }
+    Ok(Report {
+        owners: parse_owners(&output.stdout, port)?,
+        scope,
+    })
+}
+
+fn parse_owners(data: &[u8], port: Option<u16>) -> Result<Vec<Owner>, String> {
+    let mut owners = Vec::new();
+    let mut pid = None;
+    let mut name = String::new();
+    for field in data.split(|byte| *byte == 0) {
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        let Some((&tag, value)) = field.split_first() else {
+            continue;
+        };
+        let value = String::from_utf8_lossy(value);
+        match tag {
+            b'p' => {
+                pid = Some(value.parse().map_err(|_| "Invalid lsof PID")?);
+                name = "Unknown process".into();
+            }
+            b'c' if !value.is_empty() => name = value.into_owned(),
+            b'f' if port.is_none() => owners.push(Owner {
+                pid: pid.ok_or("Missing lsof process owner")?,
+                name: name.clone(),
+                endpoint: String::new(),
+            }),
+            b'n' if port
+                .is_some_and(|port| !value.contains("->") && matches_port(&value, port)) =>
+            {
+                owners.push(Owner {
+                    pid: pid.ok_or("Missing lsof process owner")?,
+                    name: name.clone(),
+                    endpoint: normalize_endpoint(&value).unwrap_or_else(|| value.into_owned()),
+                });
+            }
+            _ => {}
+        }
+    }
+    if !data.is_empty() && owners.is_empty() {
+        return Err("lsof returned records without readable ownership details.".into());
+    }
+    Ok(owners)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ownership_distinguishes_listen_addresses_and_file_records() {
+        let tcp = b"p42\0cMy App\0\nf3\0n*:8080\0\nf4\0n[::1]:8080\0\n";
+        let owners = parse_owners(tcp, Some(8080)).unwrap();
+        assert_eq!(owners[0].name, "My App");
+        assert_eq!(owners[0].endpoint, "*:8080");
+        assert_eq!(owners[1].endpoint, "[::1]:8080");
+        let file = b"p23\0cWriter\0\nf9\0n/tmp/my file\n.txt\0\n";
+        assert_eq!(parse_owners(file, None).unwrap()[0].pid, 23);
+        assert!(parse_owners(b"broken", None).is_err());
+    }
 
     #[test]
     fn ps_preserves_names_with_spaces_and_process_start_time() {

@@ -7,6 +7,7 @@ use crate::*;
 #[path = "desktop.rs"]
 mod desktop;
 pub use desktop::*;
+pub(crate) use platform::{file_owners, port_owners};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -309,5 +310,19 @@ mod tests {
                 && socket.local == client.local_addr().unwrap().to_string()
                 && socket.remote == address.to_string()
         }));
+        let report = port_owners(address.port()).unwrap();
+        assert!(report.owners.iter().any(|owner| {
+            owner.pid == std::process::id() && owner.endpoint == address.to_string()
+        }));
+        let client_address = client.local_addr().unwrap();
+        assert!(
+            port_owners(client_address.port())
+                .unwrap()
+                .owners
+                .iter()
+                .all(|owner| {
+                    owner.pid != std::process::id() || owner.endpoint != client_address.to_string()
+                })
+        );
     }
 }

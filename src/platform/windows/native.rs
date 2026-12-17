@@ -1,3 +1,4 @@
+use crate::ownership::{Owner, Report, matches_port};
 use crate::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -49,10 +50,17 @@ fn processes() -> Result<Processes, u32> {
 }
 type Socket = (u32, String, String);
 fn sockets() -> Result<HashSet<Socket>, u32> {
+    tcp_table(TCP_TABLE_OWNER_PID_CONNECTIONS, MIB_TCP_STATE_ESTAB)
+}
+
+fn tcp_table(class: TCP_TABLE_CLASS, wanted_state: MIB_TCP_STATE) -> Result<HashSet<Socket>, u32> {
     let mut rows = HashSet::new();
     for family in [AF_INET, AF_INET6] {
         let mut size = 16384;
-        loop {
+        for attempt in 0..4 {
+            if size > 16 * 1024 * 1024 {
+                return Err(ERROR_INSUFFICIENT_BUFFER);
+            }
             let mut buf = vec![0u32; (size as usize).div_ceil(4)];
             let err = unsafe {
                 GetExtendedTcpTable(
@@ -60,11 +68,11 @@ fn sockets() -> Result<HashSet<Socket>, u32> {
                     &mut size,
                     0,
                     family as u32,
-                    TCP_TABLE_OWNER_PID_CONNECTIONS,
+                    class,
                     0,
                 )
             };
-            if err == ERROR_INSUFFICIENT_BUFFER {
+            if err == ERROR_INSUFFICIENT_BUFFER && attempt < 3 {
                 continue;
             }
             if err != 0 {
@@ -88,11 +96,13 @@ fn sockets() -> Result<HashSet<Socket>, u32> {
                         (
                             r.dwOwningPid,
                             r.dwState,
-                            format!(
-                                "[{}]:{}",
+                            std::net::SocketAddrV6::new(
                                 Ipv6Addr::from(r.ucLocalAddr),
-                                port(r.dwLocalPort)
-                            ),
+                                port(r.dwLocalPort),
+                                0,
+                                r.dwLocalScopeId,
+                            )
+                            .to_string(),
                             format!(
                                 "[{}]:{}",
                                 Ipv6Addr::from(r.ucRemoteAddr),
@@ -101,7 +111,9 @@ fn sockets() -> Result<HashSet<Socket>, u32> {
                         )
                     }
                 };
-                if pid != 0 && state == 5 {
+                if state == wanted_state as u32
+                    && (pid != 0 || wanted_state == MIB_TCP_STATE_LISTEN)
+                {
                     rows.insert((pid, local, remote));
                 }
             }
@@ -110,6 +122,31 @@ fn sockets() -> Result<HashSet<Socket>, u32> {
     }
     Ok(rows)
 }
+
+pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
+    let listeners = tcp_table(TCP_TABLE_OWNER_PID_LISTENER, MIB_TCP_STATE_LISTEN)
+        .map_err(|code| format!("Cannot read Windows TCP listeners: {code}"))?;
+    let names = processes().map_err(|code| format!("Cannot read Windows process names: {code}"))?;
+    let owners = listeners
+        .into_iter()
+        .filter(|(_, local, _)| matches_port(local, port))
+        .map(|(pid, endpoint, _)| Owner {
+            pid,
+            name: names
+                .get(&pid)
+                .map_or_else(|| "Unknown process".into(), |entry| entry.0.clone()),
+            endpoint,
+        })
+        .collect();
+    Ok(Report {
+        owners,
+        scope: "Windows TCP table · IPv4 and IPv6 listeners".into(),
+    })
+}
+
+#[path = "ownership.rs"]
+mod file_lookup;
+pub(crate) use file_lookup::file_owners;
 pub fn snapshot() -> Result<(Processes, Vec<Entry>), String> {
     let names =
         processes().map_err(|code| format!("Cannot read process table: Windows error {code}"))?;
@@ -392,6 +429,13 @@ fn loopback_owner() {
         client.local_addr().unwrap().to_string(),
         addr.to_string()
     )));
+    let report = port_owners(addr.port()).unwrap();
+    assert!(
+        report
+            .owners
+            .iter()
+            .any(|owner| { owner.pid == std::process::id() && owner.endpoint == addr.to_string() })
+    );
 }
 pub fn choose_log(hwnd: isize, dir: &std::path::Path) -> Option<std::path::PathBuf> {
     choose_file(hwnd, dir, "Waymark logs (*.jsonl)\0*.jsonl\0\0")

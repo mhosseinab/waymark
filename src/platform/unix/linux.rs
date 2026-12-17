@@ -1,9 +1,11 @@
 use super::{Process, ProcessSample, Socket, SocketSample};
+use crate::ownership::{Owner, Report, matches_port};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Read},
     net::{Ipv4Addr, Ipv6Addr},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -119,7 +121,7 @@ fn endpoint(input: &str, ipv6: bool) -> Option<String> {
     }
 }
 
-fn parse_tcp(input: &str, ipv6: bool) -> Result<Vec<TcpRow>, String> {
+fn parse_tcp(input: &str, ipv6: bool, state: &str) -> Result<Vec<TcpRow>, String> {
     let mut lines = input.lines();
     if !lines
         .next()
@@ -133,8 +135,7 @@ fn parse_tcp(input: &str, ipv6: bool) -> Result<Vec<TcpRow>, String> {
         if columns.len() < 10 {
             return Err("Incomplete /proc TCP table row".into());
         }
-        if columns[3] != "01" {
-            // TCP_ESTABLISHED
+        if columns[3] != state {
             continue;
         }
         let row = TcpRow {
@@ -156,13 +157,24 @@ fn socket_inode(path: &Path) -> Option<u64> {
 }
 
 pub(super) fn sockets(processes: &HashMap<u32, Process>) -> Result<SocketSample, String> {
+    tcp_sample(processes, "01", None) // TCP_ESTABLISHED
+}
+
+fn tcp_sample(
+    processes: &HashMap<u32, Process>,
+    state: &str,
+    port: Option<u16>,
+) -> Result<SocketSample, String> {
     let tcp = read_bounded(Path::new("/proc/net/tcp"), MAX_TABLE_BYTES)
         .map_err(|error| error.to_string())?;
-    let mut rows = parse_tcp(&tcp, false)?;
+    let mut rows = parse_tcp(&tcp, false, state)?;
     match read_bounded(Path::new("/proc/net/tcp6"), MAX_TABLE_BYTES) {
-        Ok(tcp6) => rows.extend(parse_tcp(&tcp6, true)?),
+        Ok(tcp6) => rows.extend(parse_tcp(&tcp6, true, state)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("IPv6 table: {error}")),
+    }
+    if let Some(port) = port {
+        rows.retain(|row| matches_port(&row.local, port));
     }
     let wanted: HashSet<_> = rows.iter().map(|row| row.inode).collect();
     if wanted.is_empty() {
@@ -197,11 +209,7 @@ pub(super) fn sockets(processes: &HashMap<u32, Process>) -> Result<SocketSample,
         }
         // Check generation after walking fds. A PID may have been reused since
         // the process table was sampled.
-        let same_generation = read_bounded(&root.join("stat"), 64 * 1024)
-            .ok()
-            .and_then(|stat| parse_stat(&stat))
-            .is_some_and(|(_, current)| current.generation == process.generation);
-        if same_generation {
+        if same_generation(&root, process) {
             for inode in process_inodes {
                 owners.entry(inode).or_default().insert(pid);
             }
@@ -237,6 +245,80 @@ pub(super) fn sockets(processes: &HashMap<u32, Process>) -> Result<SocketSample,
     Ok(SocketSample { sockets, note })
 }
 
+fn same_generation(root: &Path, process: &Process) -> bool {
+    read_bounded(&root.join("stat"), 64 * 1024)
+        .ok()
+        .and_then(|stat| parse_stat(&stat))
+        .is_some_and(|(_, current)| current.generation == process.generation)
+}
+
+pub(crate) fn port_owners(port: u16) -> Result<Report, String> {
+    let sample = processes()?;
+    let listeners = tcp_sample(&sample.processes, "0A", Some(port))?; // TCP_LISTEN
+    let owners = listeners
+        .sockets
+        .into_iter()
+        .map(|socket| Owner {
+            pid: socket.pid,
+            name: sample
+                .processes
+                .get(&socket.pid)
+                .map_or_else(|| "Unknown process".into(), |process| process.name.clone()),
+            endpoint: socket.local,
+        })
+        .collect();
+    Ok(Report {
+        owners,
+        scope: format!("Linux /proc · {}", listeners.note),
+    })
+}
+
+pub(crate) fn file_owners(_path: &Path, file: &fs::Metadata) -> Result<Report, String> {
+    let sample = processes()?;
+    let mut owners = Vec::new();
+    let mut restricted = sample.restricted;
+    let mut checked = 0;
+    for (pid, process) in sample.processes {
+        let root = PathBuf::from(format!("/proc/{pid}"));
+        let descriptors = match fs::read_dir(root.join("fd")) {
+            Ok(descriptors) => descriptors,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                restricted += 1;
+                continue;
+            }
+        };
+        let mut incomplete = false;
+        for descriptor in descriptors {
+            checked += 1;
+            if checked > MAX_DESCRIPTORS {
+                return Err("File descriptor inspection exceeded its collection limit.".into());
+            }
+            match descriptor.and_then(|entry| fs::metadata(entry.path())) {
+                Ok(fd) if (fd.dev(), fd.ino()) == (file.dev(), file.ino()) => {
+                    if same_generation(&root, &process) {
+                        owners.push(Owner {
+                            pid,
+                            name: process.name,
+                            endpoint: String::new(),
+                        });
+                    }
+                    break;
+                }
+                Err(error) if error.kind() != io::ErrorKind::NotFound => incomplete = true,
+                _ => {}
+            }
+        }
+        restricted += usize::from(incomplete);
+    }
+    Ok(Report {
+        owners,
+        scope: format!(
+            "Linux /proc · visible open file descriptors · {restricted} processes could not be fully inspected"
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,11 +350,41 @@ mod tests {
     #[test]
     fn tables_only_include_established_connections_and_keep_inode() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n0: 0100007F:C001 0100007F:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 91234 1\n1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 91235 1\n";
-        let rows = parse_tcp(table, false).unwrap();
+        let rows = parse_tcp(table, false, "01").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].inode, 91234);
+        assert_eq!(parse_tcp(table, false, "0A").unwrap()[0].inode, 91235);
         assert_eq!(socket_inode(Path::new("socket:[91234]")), Some(91234));
         assert_eq!(socket_inode(Path::new("anon_inode:[eventpoll]")), None);
-        assert!(parse_tcp("permission denied", false).is_err());
+        assert!(parse_tcp("permission denied", false, "01").is_err());
+    }
+
+    #[test]
+    fn file_lookup_finds_an_open_file_through_a_hard_link() {
+        let dir = std::env::temp_dir().join(format!("waymark-file-owner-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let original = dir.join("original");
+        let alias = dir.join("alias");
+        let open = fs::File::create(&original).unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let file = alias.metadata().unwrap();
+        let report = file_owners(&alias, &file);
+        drop(open);
+        let after_close = file_owners(&alias, &file);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            report
+                .unwrap()
+                .owners
+                .iter()
+                .any(|owner| owner.pid == std::process::id())
+        );
+        assert!(
+            !after_close
+                .unwrap()
+                .owners
+                .iter()
+                .any(|owner| owner.pid == std::process::id())
+        );
     }
 }

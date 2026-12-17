@@ -23,6 +23,7 @@ mod native;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "platform/unix/native.rs"]
 mod native;
+mod ownership;
 mod requests;
 #[cfg(target_os = "windows")]
 #[path = "platform/windows/tracing.rs"]

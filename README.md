@@ -67,6 +67,10 @@ Process IDs can be reused. Linux checks start ticks around descriptor scans; mac
 
 ## Use the monitor
 
+Open **Find owner** next to **Activity** to inspect current ownership. Choose **TCP listener** and enter a local port to see listening addresses, process names, and PIDs. Choose **File in use** and enter a file path or use **Browse…** to see which processes the operating system reports for that file. Choose **View activity** to filter the live Event Log to a process, or run **Find** again to refresh the lookup.
+
+Linux checks TCP sockets in the current network namespace and matches open file descriptors by device and inode. macOS uses the processes visible to `lsof`. Windows uses the TCP owner table and Restart Manager. A file lookup can miss uses outside the platform source or Waymark’s permissions.
+
 Use **Event Log** search to find a PID, process, operation, path, endpoint, or matching detail. Combine **Type**, **Process**, **Result**, and **Time range**, remove individual chips, or use **Clear all**. Select a row to inspect its recorded details. **Export view** saves the filtered rows in their displayed order.
 
 For a sampled TCP event with a known owner and both endpoints, **View related activity** shows up to 32 observations for the same process name, PID, local endpoint, and remote endpoint within five minutes of the selected event. That match can span different connections if identifiers were reused. The inspector does not infer a DNS association or connection direction.

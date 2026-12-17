@@ -1,6 +1,7 @@
 use crate::*;
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering::Relaxed};
 mod events;
+mod ownership;
 
 const BG: Color32 = Color32::from_rgb(16, 24, 32);
 const SIDEBAR: Color32 = Color32::from_rgb(19, 30, 39);
@@ -191,6 +192,8 @@ enum ExportFeedback {
 
 pub struct Desk {
     inspector: requests::Inspector,
+    ownership: ownership::Lookup,
+    view: View,
     last_flow: std::time::Instant,
     cursor: usize,
     replay: bool,
@@ -206,6 +209,7 @@ pub struct Desk {
     icons: HashMap<String, Option<TextureHandle>>,
     logo: Option<TextureHandle>,
     filter_icon: Option<TextureHandle>,
+    owner_icon: Option<TextureHandle>,
     rows: VecDeque<Entry>,
     fire: VecDeque<Entry>,
     frozen: Option<Vec<Entry>>,
@@ -226,6 +230,13 @@ pub struct Desk {
     export_feedback: Option<ExportFeedback>,
     span: i64,
 }
+
+#[derive(PartialEq)]
+enum View {
+    Activity,
+    FindOwner,
+}
+
 impl Desk {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         install_fonts(&cc.egui_ctx);
@@ -287,6 +298,8 @@ impl Desk {
         };
         Self {
             inspector: Default::default(),
+            ownership: Default::default(),
+            view: View::Activity,
             last_flow: std::time::Instant::now(),
             rx,
             fast,
@@ -302,6 +315,11 @@ impl Desk {
                 &cc.egui_ctx,
                 include_bytes!("../assets/filter.png"),
                 "Filter",
+            ),
+            owner_icon: texture(
+                &cc.egui_ctx,
+                include_bytes!("../assets/find-owner.png"),
+                "Find owner",
             ),
             rows: VecDeque::new(),
             fire: VecDeque::new(),
@@ -341,6 +359,7 @@ impl Desk {
                 };
                 self.frozen = Some(events);
                 self.replay = true;
+                self.view = View::Activity;
             }
             Err(err) => self.message = format!("Cannot load log: {err}"),
         }
@@ -490,6 +509,26 @@ impl Desk {
                         ui.image((logo.id(), Vec2::splat(31.)));
                     }
                     ui.label(heading("Waymark", 21.));
+                    ui.add_space(10.);
+                    if ui
+                        .add(Button::new("Activity").selected(self.view == View::Activity))
+                        .clicked()
+                    {
+                        self.view = View::Activity;
+                    }
+                    let label = RichText::new("Find owner");
+                    let owner_tab = match &self.owner_icon {
+                        Some(icon) => Button::image_and_text((icon.id(), Vec2::splat(15.)), label),
+                        None => Button::new(label),
+                    };
+                    if ui
+                        .add(owner_tab.selected(self.view == View::FindOwner))
+                        .on_hover_text("Look up a listening TCP port or a file in use")
+                        .clicked()
+                    {
+                        self.view = View::FindOwner;
+                    }
+                    ui.add_space(6.);
                     match (&self.frozen, self.replay) {
                         (_, true) => badge(ui, "Replay", RAISED, WARN),
                         (Some(_), false) => badge(ui, "Paused view", RAISED, WARN),
@@ -507,6 +546,9 @@ impl Desk {
                                     })
                                 });
                         }
+                    }
+                    if self.view == View::FindOwner {
+                        return;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -576,6 +618,7 @@ impl Desk {
                             .clicked()
                         {
                             self.clear_filters();
+                            self.view = View::Activity;
                             self.filter = 1;
                             self.details = Some(event);
                             self.related = false;
@@ -650,12 +693,28 @@ impl eframe::App for Desk {
             self.last_flow = std::time::Instant::now();
         }
         self.top(ctx);
-        self.sidebar(ctx);
-        self.event_details(ctx);
+        if self.view == View::Activity {
+            self.sidebar(ctx);
+            self.event_details(ctx);
+        }
         CentralPanel::default()
             .frame(panel(BG, 24, 20))
             .show(ctx, |ui| {
-                self.event_log(ui);
+                if self.view == View::Activity {
+                    self.event_log(ui);
+                } else if let Some(pid) =
+                    self.ownership
+                        .show(ui, self.tray.window(), &self.names, self.replay)
+                    && let Some((name, _)) = self.names.get(&pid)
+                {
+                    let name = name.clone();
+                    self.clear_filters();
+                    self.select(pid, name);
+                    self.details = None;
+                    self.related = false;
+                    self.view = View::Activity;
+                    ctx.request_repaint();
+                }
             });
         self.inspector.show(ctx, self.tray.window());
     }
